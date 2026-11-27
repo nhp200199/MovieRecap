@@ -1,0 +1,9 @@
+project_id = "av-movie-recap"
+
+[api]
+enabled = true
+schemas = ["public"]
+max_rows = 1000
+
+[functions.resolve-movie-recap]
+verify_jwt = false

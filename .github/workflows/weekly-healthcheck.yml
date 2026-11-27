@@ -1,0 +1,33 @@
+name: Recap Collector - Weekly Healthcheck
+
+on:
+  schedule:
+    # Chạy tự động Chủ Nhật hàng tuần lúc 03:00 UTC (10:00 sáng giờ Việt Nam)
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+
+concurrency:
+  group: recap-weekly-healthcheck
+  cancel-in-progress: false
+
+jobs:
+  weekly-healthcheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24 (Native TypeScript)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Run Weekly YouTube Dead-Link Healthcheck
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          TMDB_API_READ_TOKEN: ${{ secrets.TMDB_API_READ_TOKEN }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: node scripts/weekly-healthcheck.ts

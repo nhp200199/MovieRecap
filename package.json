@@ -1,0 +1,17 @@
+{
+  "name": "av-movie-recap-collector",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-cost TMDB -> YouTube Movie Recap collector & verifier on Supabase + GitHub Actions",
+  "scripts": {
+    "test:movie": "node --env-file=.env scripts/test-single-movie.ts",
+    "sync:daily": "node --env-file=.env scripts/daily-sync.ts",
+    "healthcheck:weekly": "node --env-file=.env scripts/weekly-healthcheck.ts",
+    "db:push": "npx supabase db push",
+    "functions:deploy": "npx supabase functions deploy resolve-movie-recap --no-verify-jwt"
+  },
+  "engines": {
+    "node": ">=22.6.0"
+  }
+}

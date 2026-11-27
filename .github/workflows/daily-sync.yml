@@ -1,0 +1,33 @@
+name: Recap Collector - Daily Sync
+
+on:
+  schedule:
+    # Chạy tự động mỗi ngày lúc 02:00 UTC (09:00 sáng giờ Việt Nam)
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: recap-daily-sync
+  cancel-in-progress: false
+
+jobs:
+  daily-sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24 (Native TypeScript)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Run Daily TMDB -> YouTube Recap Sync
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          TMDB_API_READ_TOKEN: ${{ secrets.TMDB_API_READ_TOKEN }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: node scripts/daily-sync.ts
