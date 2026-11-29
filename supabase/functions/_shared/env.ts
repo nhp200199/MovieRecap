@@ -56,8 +56,8 @@ export function loadCollectorConfig(): CollectorConfig {
     youtubeApiKey: getRequiredEnv("YOUTUBE_API_KEY"),
     geminiApiKey: getRequiredEnv("GEMINI_API_KEY"),
     geminiModel: getOptionalEnv("GEMINI_MODEL") ?? "gemini-3.5-flash",
-    ondemandQuotaLimit: getIntEnv("ONDEMAND_QUOTA_LIMIT", 4000),
-    batchQuotaLimit: getIntEnv("BATCH_QUOTA_LIMIT", 5200),
+    ondemandQuotaLimit: getIntEnv("ONDEMAND_QUOTA_LIMIT", 600),
+    batchQuotaLimit: getIntEnv("BATCH_QUOTA_LIMIT", 8600),
     maintenanceQuotaLimit: getIntEnv("MAINTENANCE_QUOTA_LIMIT", 400),
     totalDailyQuotaLimit: getIntEnv("TOTAL_DAILY_QUOTA_LIMIT", 9600),
   };

@@ -13,7 +13,7 @@ concurrency:
 jobs:
   daily-sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -30,4 +30,7 @@ jobs:
           TMDB_API_READ_TOKEN: ${{ secrets.TMDB_API_READ_TOKEN }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          BATCH_QUOTA_LIMIT: ${{ vars.BATCH_QUOTA_LIMIT }}
+          ONDEMAND_QUOTA_LIMIT: ${{ vars.ONDEMAND_QUOTA_LIMIT }}
+          TOTAL_DAILY_QUOTA_LIMIT: ${{ vars.TOTAL_DAILY_QUOTA_LIMIT }}
         run: node scripts/daily-sync.ts

@@ -71,7 +71,7 @@ async function runDailySync(): Promise<void> {
   let totalUnits = 0;
 
   // Ưu tiên 1: Các phim đang nằm trong hàng đợi queued (do cạn trần On-Demand hoặc mất hết link chết)
-  const queuedIds = await db.getQueuedMovieIds(60);
+  const queuedIds = await db.getQueuedMovieIds(100);
   console.log(`[Priority 1 - Queued] Found ${queuedIds.length} movies.`);
   const p1 = await processMovieList("P1:Queued", queuedIds, config, true);
   totalUnits += p1.stats.unitsSpent;
@@ -94,7 +94,7 @@ async function runDailySync(): Promise<void> {
   }
 
   // Ưu tiên 3: Các phim not_found đã đến hạn thử tìm lại (ưu tiên phim mới ra rạp trước)
-  const dueRetryIds = await db.getDueRetryMovieIds(40);
+  const dueRetryIds = await db.getDueRetryMovieIds(80);
   console.log(`[Priority 3 - Retry Due] Found ${dueRetryIds.length} movies due for retry.`);
   const p3 = await processMovieList("P3:RetryDue", dueRetryIds, config, true);
   totalUnits += p3.stats.unitsSpent;
