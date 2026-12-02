@@ -95,6 +95,20 @@ Cả 2 bước đều trả về cùng một JSON Object đồng nhất:
   "status": "ready",
   "resolved_language": "vi",
   "next_retry_at": null,
-  "videos": []
+  "videos": [
+    {
+      "rank": 1,
+      "youtube_video_id": "dQw4w9WgXcQ",
+      "youtube_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      "title": "Tóm Tắt Phim Võ Sĩ Giác Đấu 2 | Hành Trình Báo Thù La Mã",
+      "channel_title": "Tóm Tắt Phim Hay",
+      "thumbnail_url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+      "duration_seconds": 1045,
+      "language": "vi",
+      "view_count": 452000,
+      "comment_count": 612,
+      "is_embeddable": true
+    }
+  ]
 }
 ```
