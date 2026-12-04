@@ -2,13 +2,19 @@ import type { RecapLanguage, TmdbMovieProfile, YouTubeCandidate } from "./types.
 
 const YT_BASE_URL = "https://www.googleapis.com/youtube/v3";
 
-const MIN_DURATION_SECONDS = 360; // 6 phút
-const MAX_DURATION_SECONDS = 2400; // 40 phút
+const MIN_DURATION_SECONDS = 180; // 3 phút
+const MAX_DURATION_SECONDS = 3600; // 60 phút
 
-const NON_RECAP_TITLE_REGEX =
-  /\b(official\s+trailer|teaser\s+trailer|final\s+trailer|ost\b|music\s+video|behind\s+the\s+scenes|making\s+of|hậu\s+trường|nhạc\s+phim|họp\s+báo|press\s+conference|full\s+movie\s+thuyết\s+minh|reaction)\b/i;
+// Chặn tuyệt đối các bản phim lậu full (không override)
+const FULL_MOVIE_BLOCK_REGEX =
+  /\b(full\s+movie|phim\s+full|trọn\s+bộ|thuyết\s+minh\s+full|vietsub\s+full|lồng\s+tiếng\s+full|phim\s+lẻ\s+full)\b/i;
 
-const RECAP_OVERRIDE_REGEX = /\b(tóm\s+tắt|recap|story\s+explained|ending\s+explained)\b/i;
+// Chặn trailer, nhạc phim, hậu trường, reaction... (trừ khi tiêu đề có dấu hiệu recap/review rõ ràng)
+const NON_CONTENT_TITLE_REGEX =
+  /\b(official\s+trailer|teaser\s+trailer|final\s+trailer|ost\b|music\s+video|soundtrack|behind\s+the\s+scenes|making\s+of|hậu\s+trường|nhạc\s+phim|họp\s+báo|press\s+conference|reaction)\b/i;
+
+const CONTENT_OVERRIDE_REGEX =
+  /\b(tóm\s+tắt|review|recap|story\s+explained|ending\s+explained|phân\s+tích|đánh\s+giá)\b/i;
 
 interface YouTubeSearchResponse {
   items?: Array<{
@@ -61,20 +67,35 @@ export function parseIso8601DurationSeconds(isoDuration: string): number {
 
 export function buildYouTubeSearchQuery(profile: TmdbMovieProfile, lang: RecapLanguage): string {
   if (lang === "vi") {
-    const primaryTitle = profile.titleVi ?? profile.titleEn ?? profile.originalTitle;
-    return `tóm tắt phim ${primaryTitle} ${profile.releaseYear}`;
+    const primaryTitle = (profile.titleVi ?? profile.titleEn ?? profile.originalTitle).trim();
+    const wordCount = primaryTitle.split(/\s+/).filter(Boolean).length;
+    const isShortOrAmbiguous = wordCount <= 1 || primaryTitle.length <= 5;
+
+    if (isShortOrAmbiguous) {
+      const altTitle =
+        profile.titleEn && profile.titleEn.toLowerCase() !== primaryTitle.toLowerCase()
+          ? profile.titleEn
+          : profile.originalTitle.toLowerCase() !== primaryTitle.toLowerCase()
+            ? profile.originalTitle
+            : null;
+      return altTitle
+        ? `review tóm tắt phim ${primaryTitle} ${altTitle}`
+        : `review tóm tắt phim ${primaryTitle} ${profile.releaseYear}`;
+    }
+
+    // Không ép năm phát hành vào query Tiếng Việt để không bỏ sót các kênh VN đặt tít không ghi năm
+    return `review tóm tắt phim ${primaryTitle}`;
   }
 
-  const englishTitle = profile.titleEn ?? profile.originalTitle;
-  return `${englishTitle} ${profile.releaseYear} movie recap`;
+  const englishTitle = (profile.titleEn ?? profile.originalTitle).trim();
+  return `${englishTitle} ${profile.releaseYear} movie recap review`;
 }
 
-export async function searchAndFilterYouTubeCandidates(
-  profile: TmdbMovieProfile,
+export async function searchYouTubeVideoIdsViaApi(
+  query: string,
   lang: RecapLanguage,
   youtubeApiKey: string,
-): Promise<{ candidates: YouTubeCandidate[]; query: string }> {
-  const query = buildYouTubeSearchQuery(profile, lang);
+): Promise<{ videoIds: string[]; quotaExceeded: boolean }> {
   const searchParams = new URLSearchParams({
     part: "snippet",
     type: "video",
@@ -89,6 +110,9 @@ export async function searchAndFilterYouTubeCandidates(
   const searchRes = await fetch(`${YT_BASE_URL}/search?${searchParams.toString()}`);
   if (!searchRes.ok) {
     const errText = await searchRes.text();
+    if (searchRes.status === 403 && /quotaExceeded/i.test(errText)) {
+      return { videoIds: [], quotaExceeded: true };
+    }
     throw new Error(`YouTube search.list failed (${searchRes.status}): ${errText.slice(0, 300)}`);
   }
 
@@ -101,13 +125,21 @@ export async function searchAndFilterYouTubeCandidates(
     ),
   );
 
-  if (videoIds.length === 0) {
-    return { candidates: [], query };
-  }
+  return { videoIds, quotaExceeded: false };
+}
+
+export async function fetchAndFilterYouTubeVideoDetails(
+  videoIds: string[],
+  searchLang: RecapLanguage,
+  youtubeApiKey: string,
+  maxCandidates = 14,
+): Promise<YouTubeCandidate[]> {
+  const uniqueIds = Array.from(new Set(videoIds.map((id) => id.trim()).filter(Boolean))).slice(0, 50);
+  if (uniqueIds.length === 0) return [];
 
   const detailParams = new URLSearchParams({
     part: "snippet,contentDetails,statistics,status",
-    id: videoIds.join(","),
+    id: uniqueIds.join(","),
     key: youtubeApiKey,
   });
 
@@ -137,7 +169,10 @@ export async function searchAndFilterYouTubeCandidates(
 
     const title = (snippet.title ?? "").trim();
     if (!title) continue;
-    if (NON_RECAP_TITLE_REGEX.test(title) && !RECAP_OVERRIDE_REGEX.test(title)) {
+    if (FULL_MOVIE_BLOCK_REGEX.test(title)) {
+      continue;
+    }
+    if (NON_CONTENT_TITLE_REGEX.test(title) && !CONTENT_OVERRIDE_REGEX.test(title)) {
       continue;
     }
 
@@ -162,58 +197,9 @@ export async function searchAndFilterYouTubeCandidates(
       commentCount,
       isEmbeddable: status.embeddable !== false,
       publishedAt: snippet.publishedAt ?? new Date().toISOString(),
+      searchLang,
     });
   }
 
-  return {
-    candidates: candidates.slice(0, 12),
-    query,
-  };
-}
-
-export interface VideoHealthStatus {
-  videoId: string;
-  isAlivePublic: boolean;
-  isEmbeddable: boolean;
-  viewCount: number;
-  commentCount: number;
-}
-
-export async function checkYouTubeVideosHealthBatch(
-  videoIds: string[],
-  youtubeApiKey: string,
-): Promise<Map<string, VideoHealthStatus>> {
-  const result = new Map<string, VideoHealthStatus>();
-  if (videoIds.length === 0) return result;
-
-  const params = new URLSearchParams({
-    part: "status,statistics",
-    id: videoIds.slice(0, 50).join(","),
-    key: youtubeApiKey,
-  });
-
-  const res = await fetch(`${YT_BASE_URL}/videos?${params.toString()}`);
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`YouTube healthcheck videos.list failed (${res.status}): ${errText.slice(0, 250)}`);
-  }
-
-  const payload = (await res.json()) as YouTubeVideosResponse;
-  for (const item of payload.items ?? []) {
-    const id = item.id?.trim();
-    if (!id) continue;
-    const isAlivePublic =
-      item.status?.privacyStatus === "public" &&
-      (!item.status?.uploadStatus || item.status.uploadStatus === "processed");
-
-    result.set(id, {
-      videoId: id,
-      isAlivePublic,
-      isEmbeddable: item.status?.embeddable !== false,
-      viewCount: Number.parseInt(item.statistics?.viewCount ?? "0", 10) || 0,
-      commentCount: Number.parseInt(item.statistics?.commentCount ?? "0", 10) || 0,
-    });
-  }
-
-  return result;
+  return candidates.slice(0, maxCandidates);
 }

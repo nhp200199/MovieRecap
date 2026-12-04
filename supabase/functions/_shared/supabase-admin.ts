@@ -1,22 +1,13 @@
 import type {
   CollectorConfig,
-  CrawlCursor,
   MovieRecapResponse,
+  PopularTopRatedCursorState,
   QuotaBucket,
   RankedVideoRecord,
   RecapLanguage,
+  SearchProviderName,
+  WeekendRecent10yCursorState,
 } from "./types.ts";
-
-export interface StoredVideoHealthRow {
-  id: number;
-  tmdb_id: number;
-  rank: number;
-  youtube_video_id: string;
-  view_count: number;
-  comment_count: number;
-  is_embeddable: boolean;
-  match_confidence: number;
-}
 
 export class SupabaseAdminClient {
   private readonly restUrl: string;
@@ -114,6 +105,20 @@ export class SupabaseAdminClient {
     });
   }
 
+  async tryConsumeSearchProviderQuota(
+    provider: Exclude<SearchProviderName, "youtube">,
+    dailyLimit: number,
+    monthlyLimit: number,
+    lifetimeLimit = 0,
+  ): Promise<boolean> {
+    return await this.rpc<boolean>("try_consume_search_provider_quota", {
+      p_provider: provider,
+      p_daily_limit: dailyLimit,
+      p_monthly_limit: monthlyLimit,
+      p_lifetime_limit: lifetimeLimit,
+    });
+  }
+
   async saveMovieRecapResult(params: {
     tmdbId: number;
     titleVi: string | null;
@@ -138,7 +143,7 @@ export class SupabaseAdminClient {
     });
   }
 
-  async getQueuedMovieIds(limit = 60): Promise<number[]> {
+  async getQueuedMovieIds(limit = 100): Promise<number[]> {
     const res = await fetch(
       `${this.restUrl}/movie_recap_status?status=eq.queued&select=tmdb_id&order=updated_at.asc&limit=${limit}`,
       { headers: this.headers() },
@@ -170,7 +175,7 @@ export class SupabaseAdminClient {
     return candidateIds.filter((id) => !existing.has(id));
   }
 
-  async getDueRetryMovieIds(limit = 40): Promise<number[]> {
+  async getDueRetryMovieIds(limit = 5): Promise<number[]> {
     const nowIso = encodeURIComponent(new Date().toISOString());
     const res = await fetch(
       `${this.restUrl}/movie_recap_status?status=eq.not_found&next_retry_at=lte.${nowIso}&select=tmdb_id&order=release_date.desc.nullslast,next_retry_at.asc&limit=${limit}`,
@@ -183,122 +188,93 @@ export class SupabaseAdminClient {
     return rows.map((r) => r.tmdb_id);
   }
 
-  async getCrawlCursor(): Promise<CrawlCursor> {
-    const currentYear = new Date().getUTCFullYear();
+  async getPopularTopRatedCursor(): Promise<PopularTopRatedCursorState> {
     const res = await fetch(
-      `${this.restUrl}/tmdb_crawl_cursor?cursor_key=eq.discover_by_year&select=cursor_key,current_year,current_page,min_year`,
+      `${this.restUrl}/tmdb_crawl_cursor?cursor_key=eq.popular_top_rated&select=state`,
       { headers: this.headers() },
     );
     if (!res.ok) {
-      throw new Error(`Failed to read crawl cursor (${res.status})`);
+      throw new Error(`Failed to read popular_top_rated cursor (${res.status})`);
     }
-    const rows = (await res.json()) as CrawlCursor[];
-    if (rows.length > 0) return rows[0];
+    const rows = (await res.json()) as Array<{ state?: Partial<PopularTopRatedCursorState> }>;
+    const raw = rows[0]?.state;
+    if (raw && (raw.active_feed === "popular" || raw.active_feed === "top_rated")) {
+      return {
+        active_feed: raw.active_feed,
+        popular_page: Number.isInteger(raw.popular_page) && (raw.popular_page as number) >= 1 ? (raw.popular_page as number) : 1,
+        top_rated_page: Number.isInteger(raw.top_rated_page) && (raw.top_rated_page as number) >= 1 ? (raw.top_rated_page as number) : 1,
+      };
+    }
 
-    const fallback: CrawlCursor = {
-      cursor_key: "discover_by_year",
-      current_year: currentYear,
-      current_page: 1,
-      min_year: 1990,
+    const fallback: PopularTopRatedCursorState = {
+      active_feed: "popular",
+      popular_page: 1,
+      top_rated_page: 1,
     };
-    await this.saveCrawlCursor(fallback.current_year, fallback.current_page, fallback.min_year);
+    await this.savePopularTopRatedCursor(fallback);
     return fallback;
   }
 
-  async saveCrawlCursor(year: number, page: number, minYear = 1990): Promise<void> {
+  async savePopularTopRatedCursor(state: PopularTopRatedCursorState): Promise<void> {
+    const activePage = state.active_feed === "popular" ? state.popular_page : state.top_rated_page;
     const res = await fetch(`${this.restUrl}/tmdb_crawl_cursor`, {
       method: "POST",
       headers: this.headers({ Prefer: "resolution=merge-duplicates" }),
       body: JSON.stringify({
-        cursor_key: "discover_by_year",
-        current_year: year,
-        current_page: page,
-        min_year: minYear,
+        cursor_key: "popular_top_rated",
+        current_year: new Date().getUTCFullYear(),
+        current_page: Math.max(1, Math.min(500, activePage)),
+        min_year: 1990,
+        state,
         updated_at: new Date().toISOString(),
       }),
     });
     if (!res.ok) {
       const errText = await res.text();
-      throw new Error(`Failed to save crawl cursor (${res.status}): ${errText.slice(0, 200)}`);
+      throw new Error(`Failed to save popular_top_rated cursor (${res.status}): ${errText.slice(0, 200)}`);
     }
   }
 
-  async getAllRecapVideosForHealthcheck(): Promise<StoredVideoHealthRow[]> {
-    const allRows: StoredVideoHealthRow[] = [];
-    const pageSize = 1000;
-    let offset = 0;
-
-    while (true) {
-      const res = await fetch(
-        `${this.restUrl}/movie_recap_videos?select=id,tmdb_id,rank,youtube_video_id,view_count,comment_count,is_embeddable,match_confidence&order=tmdb_id.asc,rank.asc&limit=${pageSize}&offset=${offset}`,
-        { headers: this.headers() },
-      );
-      if (!res.ok) {
-        throw new Error(`Failed to list recap videos (${res.status})`);
-      }
-      const rows = (await res.json()) as StoredVideoHealthRow[];
-      allRows.push(...rows);
-      if (rows.length < pageSize) break;
-      offset += pageSize;
-    }
-
-    return allRows;
-  }
-
-  async deleteVideoRowById(rowId: number): Promise<void> {
-    const res = await fetch(`${this.restUrl}/movie_recap_videos?id=eq.${rowId}`, {
-      method: "DELETE",
-      headers: this.headers(),
-    });
+  async getWeekendRecent10yCursor(): Promise<WeekendRecent10yCursorState> {
+    const res = await fetch(
+      `${this.restUrl}/tmdb_crawl_cursor?cursor_key=eq.weekend_recent_10y&select=current_page,state`,
+      { headers: this.headers() },
+    );
     if (!res.ok) {
-      throw new Error(`Failed to delete dead video row ${rowId} (${res.status})`);
+      throw new Error(`Failed to read weekend_recent_10y cursor (${res.status})`);
     }
+    const rows = (await res.json()) as Array<{
+      current_page?: number;
+      state?: Partial<WeekendRecent10yCursorState>;
+    }>;
+    const page = rows[0]?.state?.page ?? rows[0]?.current_page;
+    if (Number.isInteger(page) && (page as number) >= 1) {
+      return { page: page as number };
+    }
+
+    const fallback: WeekendRecent10yCursorState = { page: 1 };
+    await this.saveWeekendRecent10yCursor(fallback);
+    return fallback;
   }
 
-  async updateVideoRowById(
-    rowId: number,
-    patch: {
-      rank: number;
-      view_count: number;
-      comment_count: number;
-      is_embeddable: boolean;
-      final_score: number;
-    },
-  ): Promise<void> {
-    const res = await fetch(`${this.restUrl}/movie_recap_videos?id=eq.${rowId}`, {
-      method: "PATCH",
-      headers: this.headers(),
+  async saveWeekendRecent10yCursor(state: WeekendRecent10yCursorState): Promise<void> {
+    const safePage = Math.max(1, Math.min(500, state.page));
+    const currentYear = new Date().getUTCFullYear();
+    const res = await fetch(`${this.restUrl}/tmdb_crawl_cursor`, {
+      method: "POST",
+      headers: this.headers({ Prefer: "resolution=merge-duplicates" }),
       body: JSON.stringify({
-        ...patch,
-        last_verified_at: new Date().toISOString(),
+        cursor_key: "weekend_recent_10y",
+        current_year: currentYear,
+        current_page: safePage,
+        min_year: currentYear - 10,
+        state: { page: safePage },
+        updated_at: new Date().toISOString(),
       }),
     });
     if (!res.ok) {
-      throw new Error(`Failed to update video row ${rowId} (${res.status})`);
-    }
-  }
-
-  async updateMovieAfterHealthcheck(tmdbId: number, remainingVideosCount: number): Promise<void> {
-    const body =
-      remainingVideosCount === 0
-        ? {
-            status: "queued",
-            video_count: 0,
-            resolved_language: null,
-            updated_at: new Date().toISOString(),
-          }
-        : {
-            video_count: remainingVideosCount,
-            updated_at: new Date().toISOString(),
-          };
-
-    const res = await fetch(`${this.restUrl}/movie_recap_status?tmdb_id=eq.${tmdbId}`, {
-      method: "PATCH",
-      headers: this.headers(),
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) {
-      throw new Error(`Failed to update movie ${tmdbId} after healthcheck (${res.status})`);
+      const errText = await res.text();
+      throw new Error(`Failed to save weekend_recent_10y cursor (${res.status}): ${errText.slice(0, 200)}`);
     }
   }
 }

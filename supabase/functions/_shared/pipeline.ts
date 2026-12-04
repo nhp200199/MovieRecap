@@ -1,23 +1,23 @@
-import { verifyCandidatesWithGemini } from "./gemini-verifier.ts";
-import { rankAndSelectTopVideos } from "./scorer.ts";
+import { verifyBilingualCandidatesWithGemini } from "./gemini-verifier.ts";
+import { rankAndSelectBilingualVideos } from "./scorer.ts";
+import { searchCandidatesWithWaterfall } from "./search-providers.ts";
 import { SupabaseAdminClient } from "./supabase-admin.ts";
 import { fetchTmdbMovieProfile } from "./tmdb.ts";
 import type {
   CollectorConfig,
   MovieRecapResponse,
-  RankedVideoRecord,
   RecapLanguage,
-  TmdbMovieProfile,
+  SearchProviderName,
+  YouTubeCandidate,
 } from "./types.ts";
-import { searchAndFilterYouTubeCandidates } from "./youtube.ts";
 
-const YOUTUBE_SEARCH_AND_DETAILS_UNITS = 101;
 const DAY_MS = 86_400_000;
 
 export interface ResolvePipelineOutcome {
   response: MovieRecapResponse;
   quotaExhausted: boolean;
   unitsSpent: number;
+  providersUsed: SearchProviderName[];
 }
 
 export function computeNextRetryIso(releaseDate: string | null): string {
@@ -59,57 +59,18 @@ async function waitForConcurrentSearchResult(
   return await db.getMovieRecap(tmdbId);
 }
 
-async function trySearchLanguage(
-  db: SupabaseAdminClient,
-  profile: TmdbMovieProfile,
-  lang: RecapLanguage,
-  mode: "ondemand" | "batch",
-  config: CollectorConfig,
-): Promise<{ videos: RankedVideoRecord[]; quotaAllowed: boolean; unitsSpent: number }> {
-  const bucketLimit =
-    mode === "ondemand" ? config.ondemandQuotaLimit : config.batchQuotaLimit;
-
-  const quotaOk = await db.tryConsumeQuota(
-    mode,
-    YOUTUBE_SEARCH_AND_DETAILS_UNITS,
-    bucketLimit,
-    config.totalDailyQuotaLimit,
-  );
-
-  if (!quotaOk) {
-    return { videos: [], quotaAllowed: false, unitsSpent: 0 };
+function mergeUniqueCandidates(
+  viCandidates: YouTubeCandidate[],
+  enCandidates: YouTubeCandidate[],
+): YouTubeCandidate[] {
+  const seen = new Set<string>();
+  const merged: YouTubeCandidate[] = [];
+  for (const item of [...viCandidates, ...enCandidates]) {
+    if (seen.has(item.videoId)) continue;
+    seen.add(item.videoId);
+    merged.push(item);
   }
-
-  const { candidates, query } = await searchAndFilterYouTubeCandidates(
-    profile,
-    lang,
-    config.youtubeApiKey,
-  );
-  console.log(
-    `[Pipeline] YouTube (${lang}) query="${query}" -> ${candidates.length} candidates after hard filter (6-40m)`,
-  );
-
-  if (candidates.length === 0) {
-    return { videos: [], quotaAllowed: true, unitsSpent: YOUTUBE_SEARCH_AND_DETAILS_UNITS };
-  }
-
-  const assessments = await verifyCandidatesWithGemini(
-    profile,
-    candidates,
-    lang,
-    config.geminiApiKey,
-    config.geminiModel,
-  );
-  console.log(
-    `[Pipeline] Gemini (${lang}) verified ${assessments.size}/${candidates.length} candidates`,
-  );
-
-  const ranked = rankAndSelectTopVideos(candidates, assessments, lang);
-  return {
-    videos: ranked,
-    quotaAllowed: true,
-    unitsSpent: YOUTUBE_SEARCH_AND_DETAILS_UNITS,
-  };
+  return merged;
 }
 
 export async function resolveMovieRecapPipeline(
@@ -122,19 +83,20 @@ export async function resolveMovieRecapPipeline(
   const force = options?.force ?? false;
 
   const previousStatus = await db.getExistingStatus(tmdbId);
-  const lockState = await db.tryAcquireSearchLock(tmdbId, 25, force);
+  const lockState = await db.tryAcquireSearchLock(tmdbId, 30, force);
 
   if (lockState === "already_ready" || lockState === "skip_retry_not_due") {
     const existing = await db.getMovieRecap(tmdbId);
-    return { response: existing, quotaExhausted: false, unitsSpent: 0 };
+    return { response: existing, quotaExhausted: false, unitsSpent: 0, providersUsed: [] };
   }
 
   if (lockState === "locked_by_other") {
     const shared = await waitForConcurrentSearchResult(db, tmdbId);
-    return { response: shared, quotaExhausted: false, unitsSpent: 0 };
+    return { response: shared, quotaExhausted: false, unitsSpent: 0, providersUsed: [] };
   }
 
-  let totalUnitsSpent = 0;
+  let totalYoutubeUnits = 0;
+  const providersUsed: SearchProviderName[] = [];
 
   try {
     const tmdbResult = await fetchTmdbMovieProfile(tmdbId, config.tmdbToken);
@@ -151,7 +113,7 @@ export async function resolveMovieRecapPipeline(
         incrementAttempt: false,
         videos: [],
       });
-      return { response: saved, quotaExhausted: false, unitsSpent: 0 };
+      return { response: saved, quotaExhausted: false, unitsSpent: 0, providersUsed };
     }
 
     if (tmdbResult.kind === "unreleased") {
@@ -166,7 +128,7 @@ export async function resolveMovieRecapPipeline(
         incrementAttempt: false,
         videos: [],
       });
-      return { response: saved, quotaExhausted: false, unitsSpent: 0 };
+      return { response: saved, quotaExhausted: false, unitsSpent: 0, providersUsed };
     }
 
     const { profile } = tmdbResult;
@@ -174,11 +136,40 @@ export async function resolveMovieRecapPipeline(
       `[Pipeline] TMDB loaded: id=${profile.tmdbId} | vi="${profile.titleVi}" | orig="${profile.originalTitle}" (${profile.releaseYear})`,
     );
 
-    // Pha 1: Ưu tiên tìm Tiếng Việt
-    const viAttempt = await trySearchLanguage(db, profile, "vi", mode, config);
-    totalUnitsSpent += viAttempt.unitsSpent;
+    // Bước 2: Tìm ứng viên cho CẢ Tiếng Việt & Tiếng Anh qua chuỗi Waterfall
+    // On-Demand chạy song song để đạt tốc độ 2-5s; Batch chạy tuần tự để kiểm soát quota gọn gàng
+    let viSearch;
+    let enSearch;
+    if (mode === "ondemand") {
+      [viSearch, enSearch] = await Promise.all([
+        searchCandidatesWithWaterfall(db, profile, "vi", mode, config, 14),
+        searchCandidatesWithWaterfall(db, profile, "en", mode, config, 14),
+      ]);
+    } else {
+      viSearch = await searchCandidatesWithWaterfall(db, profile, "vi", mode, config, 14);
+      enSearch = viSearch.quotaExhausted
+        ? {
+            candidates: [] as YouTubeCandidate[],
+            providerUsed: null,
+            query: "",
+            quotaExhausted: true,
+            youtubeUnitsSpent: 0,
+          }
+        : await searchCandidatesWithWaterfall(db, profile, "en", mode, config, 14);
+    }
 
-    if (!viAttempt.quotaAllowed) {
+    totalYoutubeUnits += viSearch.youtubeUnitsSpent + enSearch.youtubeUnitsSpent;
+    if (viSearch.providerUsed) providersUsed.push(viSearch.providerUsed);
+    if (enSearch.providerUsed && !providersUsed.includes(enSearch.providerUsed)) {
+      providersUsed.push(enSearch.providerUsed);
+    }
+
+    console.log(
+      `[Pipeline] Search VI (${viSearch.providerUsed ?? "exhausted"}) -> ${viSearch.candidates.length} candidates | EN (${enSearch.providerUsed ?? "exhausted"}) -> ${enSearch.candidates.length} candidates`,
+    );
+
+    // Nếu cả 2 ngôn ngữ đều hết sạch quota ở mọi provider
+    if (viSearch.quotaExhausted && enSearch.quotaExhausted) {
       if (mode === "ondemand") {
         const queued = await db.saveMovieRecapResult({
           tmdbId,
@@ -191,50 +182,79 @@ export async function resolveMovieRecapPipeline(
           incrementAttempt: false,
           videos: [],
         });
-        return { response: queued, quotaExhausted: true, unitsSpent: 0 };
+        return {
+          response: queued,
+          quotaExhausted: true,
+          unitsSpent: totalYoutubeUnits,
+          providersUsed,
+        };
       }
 
       await db.rollbackSearchLock(tmdbId, previousStatus);
       const current = await db.getMovieRecap(tmdbId);
-      return { response: current, quotaExhausted: true, unitsSpent: 0 };
+      return {
+        response: current,
+        quotaExhausted: true,
+        unitsSpent: totalYoutubeUnits,
+        providersUsed,
+      };
     }
 
-    if (viAttempt.videos.length > 0) {
+    // Bước 3 & 4: Gộp ứng viên VI + EN thành 1 request Gemini duy nhất (tiết kiệm 50% RPD/RPM)
+    const mergedCandidates = mergeUniqueCandidates(viSearch.candidates, enSearch.candidates);
+    const assessments =
+      mergedCandidates.length > 0
+        ? await verifyBilingualCandidatesWithGemini(
+            profile,
+            mergedCandidates,
+            config.geminiApiKey,
+            config.geminiModel,
+          )
+        : new Map();
+
+    console.log(
+      `[Pipeline] Gemini (merged VI+EN) verified ${assessments.size}/${mergedCandidates.length} candidates`,
+    );
+
+    // Bước 5: Chấm điểm & chọn tối đa VI (2 recap + 1 review) + EN (2 recap + 1 review)
+    const rankedVideos = rankAndSelectBilingualVideos(mergedCandidates, assessments);
+    const anyQuotaExhausted = viSearch.quotaExhausted || enSearch.quotaExhausted;
+
+    if (rankedVideos.length > 0) {
+      const hasVi = rankedVideos.some((v) => v.language === "vi");
+      const resolvedLanguage: RecapLanguage = hasVi ? "vi" : "en";
       const saved = await db.saveMovieRecapResult({
         tmdbId,
         titleVi: profile.titleVi,
         originalTitle: profile.originalTitle,
         releaseDate: profile.releaseDate,
         status: "ready",
-        resolvedLanguage: "vi",
+        resolvedLanguage,
         nextRetryAt: null,
         incrementAttempt: true,
-        videos: viAttempt.videos,
+        videos: rankedVideos,
       });
-      return { response: saved, quotaExhausted: false, unitsSpent: totalUnitsSpent };
+      return {
+        response: saved,
+        quotaExhausted: anyQuotaExhausted,
+        unitsSpent: totalYoutubeUnits,
+        providersUsed,
+      };
     }
 
-    // Pha 2: Fallback tìm Tiếng Anh khi Tiếng Việt không có ứng viên đạt chuẩn
-    const enAttempt = await trySearchLanguage(db, profile, "en", mode, config);
-    totalUnitsSpent += enAttempt.unitsSpent;
+    // Không tìm được video ở ngôn ngữ đã chạy, trong khi ngôn ngữ còn lại bị cạn quota giữa chừng
+    if (anyQuotaExhausted) {
+      if (mode === "batch") {
+        await db.rollbackSearchLock(tmdbId, previousStatus);
+        const current = await db.getMovieRecap(tmdbId);
+        return {
+          response: current,
+          quotaExhausted: true,
+          unitsSpent: totalYoutubeUnits,
+          providersUsed,
+        };
+      }
 
-    if (enAttempt.videos.length > 0) {
-      const saved = await db.saveMovieRecapResult({
-        tmdbId,
-        titleVi: profile.titleVi,
-        originalTitle: profile.originalTitle,
-        releaseDate: profile.releaseDate,
-        status: "ready",
-        resolvedLanguage: "en",
-        nextRetryAt: null,
-        incrementAttempt: true,
-        videos: enAttempt.videos,
-      });
-      return { response: saved, quotaExhausted: false, unitsSpent: totalUnitsSpent };
-    }
-
-    // Nếu cả VI không có và lúc chuyển sang EN vừa chạm trần quota -> lưu queued để quét nốt hôm sau
-    if (!enAttempt.quotaAllowed) {
       const queued = await db.saveMovieRecapResult({
         tmdbId,
         titleVi: profile.titleVi,
@@ -246,7 +266,12 @@ export async function resolveMovieRecapPipeline(
         incrementAttempt: true,
         videos: [],
       });
-      return { response: queued, quotaExhausted: true, unitsSpent: totalUnitsSpent };
+      return {
+        response: queued,
+        quotaExhausted: true,
+        unitsSpent: totalYoutubeUnits,
+        providersUsed,
+      };
     }
 
     const notFound = await db.saveMovieRecapResult({
@@ -261,7 +286,12 @@ export async function resolveMovieRecapPipeline(
       videos: [],
     });
 
-    return { response: notFound, quotaExhausted: false, unitsSpent: totalUnitsSpent };
+    return {
+      response: notFound,
+      quotaExhausted: false,
+      unitsSpent: totalYoutubeUnits,
+      providersUsed,
+    };
   } catch (err) {
     await db.rollbackSearchLock(tmdbId, previousStatus);
     throw err;

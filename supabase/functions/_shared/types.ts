@@ -1,5 +1,15 @@
 export type RecapLanguage = "vi" | "en";
 
+export type VideoContentType = "recap" | "review";
+
+export type SearchProviderName =
+  | "youtube"
+  | "serpapi"
+  | "exa"
+  | "tavily"
+  | "brave"
+  | "serper";
+
 export type MovieRecapStatusType =
   | "ready"
   | "unindexed"
@@ -8,6 +18,13 @@ export type MovieRecapStatusType =
   | "searching";
 
 export type QuotaBucket = "ondemand" | "batch" | "maintenance";
+
+export interface ExternalProviderConfig {
+  apiKey?: string;
+  dailyLimit: number;
+  monthlyLimit: number;
+  lifetimeLimit: number;
+}
 
 export interface CollectorConfig {
   supabaseUrl: string;
@@ -20,6 +37,14 @@ export interface CollectorConfig {
   batchQuotaLimit: number;
   maintenanceQuotaLimit: number;
   totalDailyQuotaLimit: number;
+  youtubeDetailsReserveUnits: number;
+  searchProviders: {
+    serpapi: ExternalProviderConfig;
+    exa: ExternalProviderConfig;
+    tavily: ExternalProviderConfig;
+    brave: ExternalProviderConfig;
+    serper: ExternalProviderConfig;
+  };
 }
 
 export interface TmdbMovieProfile {
@@ -52,12 +77,13 @@ export interface YouTubeCandidate {
   commentCount: number;
   isEmbeddable: boolean;
   publishedAt: string;
+  searchLang: RecapLanguage;
 }
 
 export interface GeminiCandidateAssessment {
   video_id: string;
   is_exact_movie_match: boolean;
-  is_full_plot_recap: boolean;
+  content_type: "recap" | "review" | "other";
   detected_language: "vi" | "en" | "other";
   match_confidence: number;
   reason: string;
@@ -71,6 +97,7 @@ export interface RankedVideoRecord {
   thumbnail_url: string;
   duration_seconds: number;
   language: RecapLanguage;
+  content_type: VideoContentType;
   view_count: number;
   comment_count: number;
   is_embeddable: boolean;
@@ -89,6 +116,7 @@ export interface PublicRecapVideo {
   thumbnail_url: string;
   duration_seconds: number;
   language: RecapLanguage;
+  content_type: VideoContentType;
   view_count: number;
   comment_count: number;
   is_embeddable: boolean;
@@ -102,9 +130,14 @@ export interface MovieRecapResponse {
   videos: PublicRecapVideo[];
 }
 
-export interface CrawlCursor {
-  cursor_key: string;
-  current_year: number;
-  current_page: number;
-  min_year: number;
+export type PopularTopRatedFeed = "popular" | "top_rated";
+
+export interface PopularTopRatedCursorState {
+  active_feed: PopularTopRatedFeed;
+  popular_page: number;
+  top_rated_page: number;
+}
+
+export interface WeekendRecent10yCursorState {
+  page: number;
 }

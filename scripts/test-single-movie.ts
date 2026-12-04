@@ -25,13 +25,15 @@ async function main(): Promise<void> {
   }
 
   const config = loadCollectorConfig();
-  console.log(`Testing recap collector for tmdb_id=${tmdbId} (force=${force})...`);
+  console.log(`Testing bilingual recap/review collector for tmdb_id=${tmdbId} (force=${force})...`);
 
   const startedAt = Date.now();
   const outcome = await resolveMovieRecapPipeline(tmdbId, "ondemand", config, { force });
   const elapsedMs = Date.now() - startedAt;
 
-  console.log(`\nCompleted in ${elapsedMs}ms | YouTube units spent: ${outcome.unitsSpent}`);
+  console.log(
+    `\nCompleted in ${elapsedMs}ms | Providers: ${outcome.providersUsed.join(", ") || "none"} | YouTube units spent: ${outcome.unitsSpent}`,
+  );
   console.log("Unified JSON Response (identical for Step 1 & Step 2):");
   console.log(JSON.stringify(outcome.response, null, 2));
 }

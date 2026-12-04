@@ -1,9 +1,9 @@
-name: Recap Collector - Daily Sync
+name: Recap Collector - Daily Sync (Mon-Sat)
 
 on:
   schedule:
-    # Chạy tự động mỗi ngày lúc 02:00 UTC (09:00 sáng giờ Việt Nam)
-    - cron: "0 2 * * *"
+    # Chạy tự động Thứ 2 - Thứ 7 lúc 02:00 UTC (09:00 sáng giờ Việt Nam)
+    - cron: "0 2 * * 1-6"
   workflow_dispatch:
 
 concurrency:
@@ -13,7 +13,7 @@ concurrency:
 jobs:
   daily-sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -23,13 +23,19 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Run Daily TMDB -> YouTube Recap Sync
+      - name: Run Daily TMDB -> YouTube Recap & Review Sync
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           TMDB_API_READ_TOKEN: ${{ secrets.TMDB_API_READ_TOKEN }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SERPAPI_API_KEY: ${{ secrets.SERPAPI_API_KEY }}
+          EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          BRAVE_API_KEY: ${{ secrets.BRAVE_API_KEY }}
+          SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           BATCH_QUOTA_LIMIT: ${{ vars.BATCH_QUOTA_LIMIT }}
           ONDEMAND_QUOTA_LIMIT: ${{ vars.ONDEMAND_QUOTA_LIMIT }}
           TOTAL_DAILY_QUOTA_LIMIT: ${{ vars.TOTAL_DAILY_QUOTA_LIMIT }}

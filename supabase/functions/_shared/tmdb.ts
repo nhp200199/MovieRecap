@@ -1,4 +1,4 @@
-import type { TmdbLookupResult, TmdbMovieProfile } from "./types.ts";
+import type { PopularTopRatedFeed, TmdbLookupResult, TmdbMovieProfile } from "./types.ts";
 
 const TMDB_BASE_URL = "https://api.themoviedb.org/3";
 
@@ -29,17 +29,23 @@ interface TmdbMovieRaw {
   };
 }
 
+interface TmdbMovieListItem {
+  id?: number;
+  adult?: boolean;
+  release_date?: string;
+  vote_count?: number;
+}
+
 interface TmdbMovieListResponse {
   page?: number;
   total_pages?: number;
-  results?: Array<{
-    id?: number;
-    adult?: boolean;
-    release_date?: string;
-  }>;
+  results?: TmdbMovieListItem[];
 }
 
-function buildTmdbRequest(pathWithQuery: string, tmdbToken: string): { url: string; headers: Record<string, string> } {
+function buildTmdbRequest(
+  pathWithQuery: string,
+  tmdbToken: string,
+): { url: string; headers: Record<string, string> } {
   const isBearerJwt = tmdbToken.startsWith("eyJ") || tmdbToken.length > 60;
   const headers: Record<string, string> = {
     Accept: "application/json",
@@ -61,7 +67,16 @@ function todayIsoDateUtc(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-export async function fetchTmdbMovieProfile(tmdbId: number, tmdbToken: string): Promise<TmdbLookupResult> {
+function yearsAgoIsoDateUtc(years: number): string {
+  const d = new Date();
+  d.setUTCFullYear(d.getUTCFullYear() - years);
+  return d.toISOString().slice(0, 10);
+}
+
+export async function fetchTmdbMovieProfile(
+  tmdbId: number,
+  tmdbToken: string,
+): Promise<TmdbLookupResult> {
   const { url, headers } = buildTmdbRequest(
     `/movie/${tmdbId}?language=vi-VN&append_to_response=translations,credits`,
     tmdbToken,
@@ -153,56 +168,86 @@ export async function fetchTmdbMovieProfile(tmdbId: number, tmdbToken: string): 
   return { kind: "released", profile };
 }
 
-export async function fetchTmdbHotMovieIds(tmdbToken: string, pagesPerFeed = 3): Promise<number[]> {
-  const feeds = [
-    "/trending/movie/day?language=vi-VN",
-    "/movie/now_playing?language=vi-VN&region=VN",
-    "/movie/popular?language=vi-VN",
-    "/movie/top_rated?language=vi-VN",
-  ];
-
-  const today = todayIsoDateUtc();
-  const seen = new Set<number>();
-  const orderedIds: number[] = [];
-
-  for (const feed of feeds) {
-    for (let page = 1; page <= pagesPerFeed; page++) {
-      const { url, headers } = buildTmdbRequest(`${feed}&page=${page}`, tmdbToken);
-      const res = await fetch(url, { headers });
-      if (!res.ok) continue;
-
-      const payload = (await res.json()) as TmdbMovieListResponse;
-      for (const item of payload.results ?? []) {
-        if (!item.id || item.adult) continue;
-        if (!item.release_date || item.release_date > today) continue;
-        if (!seen.has(item.id)) {
-          seen.add(item.id);
-          orderedIds.push(item.id);
-        }
-      }
-    }
-  }
-
-  return orderedIds;
-}
-
-export async function fetchTmdbDiscoverByYearPage(
+export async function fetchTmdbFeedPage(
   tmdbToken: string,
-  year: number,
+  feed: PopularTopRatedFeed,
   page: number,
 ): Promise<{ movieIds: number[]; totalPages: number }> {
+  const endpoint = feed === "popular" ? "/movie/popular" : "/movie/top_rated";
+  const { url, headers } = buildTmdbRequest(`${endpoint}?language=vi-VN&page=${page}`, tmdbToken);
+  const res = await fetch(url, { headers });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`TMDB ${feed} page ${page} failed (${res.status}): ${body.slice(0, 200)}`);
+  }
+
   const today = todayIsoDateUtc();
+  const payload = (await res.json()) as TmdbMovieListResponse;
+  const movieIds = (payload.results ?? [])
+    .filter((m) => m.id && !m.adult && m.release_date && m.release_date <= today)
+    .map((m) => m.id as number);
+
+  return {
+    movieIds,
+    totalPages: Math.min(payload.total_pages ?? 1, 500),
+  };
+}
+
+export async function fetchTmdbTopSimilarMovieIds(
+  tmdbToken: string,
+  tmdbId: number,
+  limit = 10,
+): Promise<number[]> {
+  const { url, headers } = buildTmdbRequest(
+    `/movie/${tmdbId}/similar?language=vi-VN&page=1`,
+    tmdbToken,
+  );
+  const res = await fetch(url, { headers });
+  if (!res.ok) {
+    console.warn(`[TMDB] Failed to fetch similar for tmdb_id=${tmdbId} (${res.status})`);
+    return [];
+  }
+
+  const today = todayIsoDateUtc();
+  const payload = (await res.json()) as TmdbMovieListResponse;
+  const filtered = (payload.results ?? []).filter(
+    (m): m is TmdbMovieListItem & { id: number } =>
+      Boolean(m.id) && !m.adult && Boolean(m.release_date) && (m.release_date as string) <= today,
+  );
+
+  // Sắp xếp theo vote_count giảm dần và lấy Top N (không đặt ngưỡng vote_count tối thiểu)
+  filtered.sort((a, b) => (b.vote_count ?? 0) - (a.vote_count ?? 0));
+
+  const seen = new Set<number>([tmdbId]);
+  const topIds: number[] = [];
+  for (const item of filtered) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    topIds.push(item.id);
+    if (topIds.length >= limit) break;
+  }
+
+  return topIds;
+}
+
+export async function fetchTmdbRecent10YearsPage(
+  tmdbToken: string,
+  page: number,
+  minVoteCount = 200,
+): Promise<{ movieIds: number[]; totalPages: number }> {
+  const today = todayIsoDateUtc();
+  const tenYearsAgo = yearsAgoIsoDateUtc(10);
   const query =
     `/discover/movie?include_adult=false&include_video=false` +
-    `&sort_by=vote_count.desc&vote_count.gte=30` +
-    `&primary_release_year=${year}&primary_release_date.lte=${today}` +
+    `&sort_by=popularity.desc&vote_count.gte=${minVoteCount}` +
+    `&primary_release_date.gte=${tenYearsAgo}&primary_release_date.lte=${today}` +
     `&page=${page}`;
 
   const { url, headers } = buildTmdbRequest(query, tmdbToken);
   const res = await fetch(url, { headers });
   if (!res.ok) {
     const body = await res.text();
-    throw new Error(`TMDB discover failed (${res.status}): ${body.slice(0, 200)}`);
+    throw new Error(`TMDB recent 10y page ${page} failed (${res.status}): ${body.slice(0, 200)}`);
   }
 
   const payload = (await res.json()) as TmdbMovieListResponse;

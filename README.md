@@ -1,73 +1,59 @@
-# AV-Movie Recap Collector (0đ Serverless)
+# AV-Movie Recap & Review Collector v2 (0đ Serverless)
 
-Hệ thống tự động thu thập, kiểm chứng bằng AI (**Gemini Flash**) và lưu trữ tối đa **Top 3 video YouTube tóm tắt cốt truyện phim (6 – 40 phút)** từ nguồn dữ liệu **TMDB** lên **Supabase**, vận hành tự động qua **GitHub Actions** & **Supabase Edge Functions**.
+Hệ thống tự động thu thập, kiểm chứng bằng **Gemini Flash** và lưu trữ tối đa **6 video YouTube / phim** (**2 bản Tóm tắt + 1 bản Review** cho **mỗi ngôn ngữ Tiếng Việt & Tiếng Anh**, thời lượng **3 – 60 phút**) từ nguồn **TMDB** lên **Supabase**, vận hành tự động qua **GitHub Actions** & **Supabase Edge Functions**.
+
+Xem bản đặc tả kiến trúc đầy đủ trong [`movie_recap_blueprint.md`](./movie_recap_blueprint.md).
 
 ---
 
-## 1. Khởi tạo Database trên Supabase (1 lần duy nhất)
+## 1. Cập nhật Database trên Supabase
 
-1. Mở project của bạn trên [Supabase Dashboard](https://supabase.com/dashboard) -> vào mục **SQL Editor**.
-2. Copy toàn bộ nội dung file [`supabase/migrations/20261126000000_init_movie_recaps.sql`](./supabase/migrations/20261126000000_init_movie_recaps.sql) dán vào SQL Editor và nhấn **Run**.
+1. Mở project trên [Supabase Dashboard](https://supabase.com/dashboard) -> **SQL Editor**.
+2. Nếu cài mới hoàn toàn: chạy [`supabase/migrations/20261126000000_init_movie_recaps.sql`](./supabase/migrations/20261126000000_init_movie_recaps.sql) trước, rồi chạy tiếp [`supabase/migrations/20261204000000_v2_bilingual_review_waterfall.sql`](./supabase/migrations/20261204000000_v2_bilingual_review_waterfall.sql).
+3. Nếu nâng cấp từ v1: chỉ cần chạy file [`supabase/migrations/20261204000000_v2_bilingual_review_waterfall.sql`](./supabase/migrations/20261204000000_v2_bilingual_review_waterfall.sql) (tự mở rộng 6 video, thêm `content_type`, tạo bảng quota Waterfall và reset các phim `not_found` cũ — giữ nguyên 100% phim đã `ready`).
 
 ---
 
 ## 2. Chạy thử trên máy tính (Local Test)
 
 ```bash
-cd /Users/lap16827/PhucNguyen/AV-Movie-Recap
 cp .env.example .env
+npm run test:movie -- 558449 --force
 ```
 
-Điền 4 bộ key vào file `.env`, sau đó test thử ngay với một bộ phim bất kỳ (ví dụ `558449` - *Gladiator II*):
-
+Chạy đồng bộ thủ công:
 ```bash
-npm run test:movie -- 558449
-```
-
-Nếu muốn chạy quét thử mẻ phim Hot đầu tiên ngay từ máy tính:
-
-```bash
-npm run sync:daily
+npm run sync:daily    # Luồng Thứ 2-7 (Queued -> 5 Retry -> Popular/Top Rated + Top 10 Similar)
+npm run sync:weekend  # Luồng Chủ Nhật (Phim nổi bật 10 năm gần đây, vote_count >= 200)
 ```
 
 ---
 
 ## 3. Deploy Edge Function (On-Demand 2–5s cho App)
 
-Chạy tại thư mục gốc của dự án `AV-Movie-Recap`:
-
 ```bash
-# 1. Đăng nhập và liên kết với Supabase Project của bạn (lấy Project Ref từ URL https://<PROJECT_REF>.supabase.co)
 npx supabase login
-npx supabase link --project-ref <PROJECT_REF>
-
-# 2. Đẩy các biến môi trường bí mật lên Supabase Edge Functions
-npx supabase secrets set \
+npx supabase secrets set --project-ref <PROJECT_REF> \
   TMDB_API_READ_TOKEN="your-tmdb-token" \
   YOUTUBE_API_KEY="your-youtube-key" \
-  GEMINI_API_KEY="your-gemini-key"
-
-# 3. Deploy hàm resolve-movie-recap
+  GEMINI_API_KEY="your-gemini-key" \
+  ONDEMAND_QUOTA_LIMIT=600 \
+  BATCH_QUOTA_LIMIT=9000 \
+  MAINTENANCE_QUOTA_LIMIT=0
 npm run functions:deploy
 ```
 
-*(Lưu ý: `SUPABASE_URL`, `SUPABASE_ANON_KEY` và `SUPABASE_SERVICE_ROLE_KEY` đã được Supabase tự động tiêm sẵn vào Edge Function nên bạn không cần set tay 3 biến đó).*
-
 ---
 
-## 4. Kích hoạt chạy tự động hàng ngày trên GitHub Actions
+## 4. Kích hoạt tự động trên GitHub Actions
 
-Trên repo GitHub của dự án, vào **Settings -> Secrets and variables -> Actions -> New repository secret** và thêm 5 secrets sau:
+Trên repo GitHub -> **Settings -> Secrets and variables -> Actions**:
+- **5 Secrets bắt buộc:** `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `TMDB_API_READ_TOKEN`, `YOUTUBE_API_KEY`, `GEMINI_API_KEY`.
+- **Secrets tùy chọn để tăng sản lượng (Waterfall Search):** `SERPAPI_API_KEY`, `EXA_API_KEY`, `TAVILY_API_KEY`, `BRAVE_API_KEY`, `SERPER_API_KEY` *(điền key nào hệ thống tự động kích hoạt luân phiên nguồn đó khi hết trần YouTube `search.list`)*.
 
-- `SUPABASE_URL`
-- `SUPABASE_SERVICE_ROLE_KEY`
-- `TMDB_API_READ_TOKEN`
-- `YOUTUBE_API_KEY`
-- `GEMINI_API_KEY`
-
-Sau khi push code lên nhánh chính trên GitHub:
-- Vào tab **Actions** -> chọn **Recap Collector - Daily Sync** -> bấm **Run workflow** để kích hoạt lần chạy đầu tiên trên mây.
-- Từ đó về sau hệ thống tự chạy mỗi ngày lúc **09:00 sáng (giờ VN)** và dọn link chết mỗi **Chủ Nhật 10:00 sáng (giờ VN)**.
+Lịch chạy tự động (09:00 sáng giờ VN):
+- **Thứ 2 – Thứ 7:** [`daily-sync.yml`](./.github/workflows/daily-sync.yml) (`Queued` -> tối đa 5 `Retry` -> xen kẽ page `Popular` & `Top Rated` kèm Top 10 `Similar`).
+- **Chủ Nhật:** [`weekend-sync.yml`](./.github/workflows/weekend-sync.yml) (Phim nổi bật 10 năm gần đây, `vote_count >= 200`).
 
 ---
 
@@ -79,7 +65,7 @@ Sau khi push code lên nhánh chính trên GitHub:
   apikey: <SUPABASE_ANON_KEY>
   Authorization: Bearer <SUPABASE_ANON_KEY>
   ```
-- **Bước 2 (Chỉ gọi khi Bước 1 trả về `"status": "unindexed"` hoặc đã quá hạn `next_retry_at`):**
+- **Bước 2 (On-Demand khi `status == "unindexed"` hoặc đã quá hạn `next_retry_at`):**
   ```http
   POST https://<PROJECT_REF>.supabase.co/functions/v1/resolve-movie-recap
   Authorization: Bearer <SUPABASE_ANON_KEY>
@@ -88,7 +74,7 @@ Sau khi push code lên nhánh chính trên GitHub:
   {"tmdb_id": 558449}
   ```
 
-Cả 2 bước đều trả về cùng một JSON Object đồng nhất:
+Cả 2 bước đều trả về cùng 1 JSON Object (mảng `videos` tối đa 6 phần tử, mỗi phần tử có `language: "vi" | "en"` và `content_type: "recap" | "review"`):
 ```json
 {
   "tmdb_id": 558449,

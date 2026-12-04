@@ -2,10 +2,12 @@ import type {
   GeminiCandidateAssessment,
   RankedVideoRecord,
   RecapLanguage,
+  VideoContentType,
   YouTubeCandidate,
 } from "./types.ts";
 
-const MAX_VIDEOS_PER_MOVIE = 3;
+const MAX_RECAPS_PER_LANGUAGE = 2;
+const MAX_REVIEWS_PER_LANGUAGE = 1;
 
 export function calculateCompositeScore(
   matchConfidence: number,
@@ -27,16 +29,30 @@ export function calculateCompositeScore(
   return Math.round(rawScore * 100) / 100;
 }
 
-export function rankAndSelectTopVideos(
+type UnrankedVideo = Omit<RankedVideoRecord, "rank">;
+
+function sortByScoreDesc(items: UnrankedVideo[]): UnrankedVideo[] {
+  return [...items].sort((a, b) => {
+    if (b.final_score !== a.final_score) return b.final_score - a.final_score;
+    if (b.match_confidence !== a.match_confidence) return b.match_confidence - a.match_confidence;
+    return b.view_count - a.view_count;
+  });
+}
+
+export function rankAndSelectBilingualVideos(
   candidates: YouTubeCandidate[],
   assessments: Map<string, GeminiCandidateAssessment>,
-  language: RecapLanguage,
 ): RankedVideoRecord[] {
-  const scored: Array<Omit<RankedVideoRecord, "rank">> = [];
+  const buckets: Record<RecapLanguage, Record<VideoContentType, UnrankedVideo[]>> = {
+    vi: { recap: [], review: [] },
+    en: { recap: [], review: [] },
+  };
 
   for (const candidate of candidates) {
     const assessment = assessments.get(candidate.videoId);
     if (!assessment) continue;
+    if (assessment.detected_language !== "vi" && assessment.detected_language !== "en") continue;
+    if (assessment.content_type !== "recap" && assessment.content_type !== "review") continue;
 
     const finalScore = calculateCompositeScore(
       assessment.match_confidence,
@@ -45,13 +61,14 @@ export function rankAndSelectTopVideos(
       candidate.isEmbeddable,
     );
 
-    scored.push({
+    buckets[assessment.detected_language][assessment.content_type].push({
       youtube_video_id: candidate.videoId,
       title: candidate.title,
       channel_title: candidate.channelTitle,
       thumbnail_url: candidate.thumbnailUrl,
       duration_seconds: candidate.durationSeconds,
-      language,
+      language: assessment.detected_language,
+      content_type: assessment.content_type,
       view_count: candidate.viewCount,
       comment_count: candidate.commentCount,
       is_embeddable: candidate.isEmbeddable,
@@ -62,13 +79,15 @@ export function rankAndSelectTopVideos(
     });
   }
 
-  scored.sort((a, b) => {
-    if (b.final_score !== a.final_score) return b.final_score - a.final_score;
-    if (b.match_confidence !== a.match_confidence) return b.match_confidence - a.match_confidence;
-    return b.view_count - a.view_count;
-  });
+  // Thứ tự hiển thị chuẩn: VI (2 recap -> 1 review) -> EN (2 recap -> 1 review)
+  const selected: UnrankedVideo[] = [
+    ...sortByScoreDesc(buckets.vi.recap).slice(0, MAX_RECAPS_PER_LANGUAGE),
+    ...sortByScoreDesc(buckets.vi.review).slice(0, MAX_REVIEWS_PER_LANGUAGE),
+    ...sortByScoreDesc(buckets.en.recap).slice(0, MAX_RECAPS_PER_LANGUAGE),
+    ...sortByScoreDesc(buckets.en.review).slice(0, MAX_REVIEWS_PER_LANGUAGE),
+  ];
 
-  return scored.slice(0, MAX_VIDEOS_PER_MOVIE).map((item, idx) => ({
+  return selected.map((item, idx) => ({
     ...item,
     rank: idx + 1,
   }));
