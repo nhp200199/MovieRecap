@@ -91,6 +91,7 @@ Cả 2 bước đều trả về cùng 1 JSON Object (mảng `videos` tối đa 
       "thumbnail_url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
       "duration_seconds": 1045,
       "language": "vi",
+      "content_type": "recap",
       "view_count": 452000,
       "comment_count": 612,
       "is_embeddable": true
